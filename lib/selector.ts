@@ -186,6 +186,21 @@ export function isValidSelector(selector: string): boolean {
   }
 }
 
+/**
+ * Count of a "similar" set, or 0 when its matches nest. `div:has(.radar-chart)`
+ * matched the chart's 14 ancestor divs, one inside the next up to the page
+ * wrapper, so "all similar" blurred the whole page. Peers sit side by side.
+ */
+function peerCount(selector: string): number {
+  try {
+    const els = document.querySelectorAll(selector);
+    for (const e of els) if (e.parentElement?.closest(selector)) return 0;
+    return els.length;
+  } catch {
+    return 0;
+  }
+}
+
 function isUnique(selector: string): boolean {
   return matchCount(selector) === 1;
 }
@@ -366,7 +381,7 @@ function hasGeneralization(el: Element): string | null {
       } catch {
         continue; // :has unsupported or malformed - skip
       }
-      const n = matchCount(sel);
+      const n = peerCount(sel);
       if (n >= 2 && n <= GENERALIZE_MAX) return sel;
     }
     return null;
@@ -374,6 +389,33 @@ function hasGeneralization(el: Element): string | null {
   return (
     tryPreds(directChildPredicates(el)) ?? tryPreds(descendantPredicates(el))
   );
+}
+
+/**
+ * Name a one-off classless wrapper by a distinctive element inside it, at its
+ * exact depth: `div:has(> div > div.radar-chart)`. Infinite Backlog's chart
+ * cards appear once per page, so the repeat-based paths above find nothing,
+ * and a positional path breaks on games whose page has an extra section
+ * (Grid Legends has "Storyline", Grid does not). The fixed depth is what keeps
+ * the outer wrappers, which also contain the chart, from matching too.
+ */
+function anchoredByContent(el: Element): string | null {
+  const tag = el.tagName.toLowerCase();
+  const queue: [Element, string][] = Array.from(el.children, (c) => [c, ">"]);
+  let scanned = 0;
+  while (queue.length && scanned < HAS_SCAN_LIMIT) {
+    const [d, path] = queue.shift() as [Element, string];
+    scanned++;
+    const dtag = d.tagName.toLowerCase();
+    const sem = semanticClasses(d);
+    if (sem.length) {
+      const sel = `${tag}:has(${path} ${dtag}.${sem.map((c) => CSS.escape(c)).join(".")})`;
+      if (matchCount(sel) === 1 && el.matches(sel)) return sel;
+    }
+    for (const c of Array.from(d.children))
+      queue.push([c, `${path} ${dtag} >`]);
+  }
+  return null;
 }
 
 /** How far up to look for an ancestor that can name a classless element. */
@@ -395,9 +437,9 @@ function parentScoped(el: Element): string | null {
     if (cls.length) {
       const anchor = cls.map((c) => `.${CSS.escape(c)}`).join("");
       const sel = `${anchor}${combinator}${tag}`;
-      // `el` matches by construction, so a 0 count can only mean the selector
-      // was rejected by the parser - treat it as unusable and keep walking up.
-      const n = matchCount(sel);
+      // `el` matches by construction, so 0 means the parser rejected it or the
+      // matches nest (`.no-link div`); either way keep walking up.
+      const n = peerCount(sel);
       if (n >= 1 && n <= GENERALIZE_MAX) return sel;
     }
     cur = cur.parentElement;
@@ -483,7 +525,53 @@ function broadSelector(el: Element): string {
   if (tokens.length) {
     return tokens.map((t) => `[class*="${CSS.escape(t)}"]`).join("");
   }
-  return hasGeneralization(el) ?? parentScoped(el) ?? generateSelector(el);
+  return (
+    hasGeneralization(el) ??
+    anchoredByContent(el) ??
+    parentScoped(el) ??
+    positional(el, generateSelector(el))
+  );
+}
+
+/**
+ * Generalize a unique path across the repeat it was pinned to. A Tailwind
+ * table cell has nothing to anchor on, so the path comes out as
+ * `tr:nth-of-type(1) > td:nth-of-type(5) > span` and "all similar" matched
+ * only the first row's score. Dropping one index frees that level; the one
+ * that frees the most matches is the row index (dropping the cell index only
+ * picks up the neighbouring cells' spans), so the column stays pinned.
+ *
+ * Only a true repeat counts: every element the freed level now matches must
+ * carry the same class list as `el`'s own one there, as table rows do. On a
+ * one-off widget (Infinite Backlog's completion chart card) freeing an index
+ * otherwise lands on unrelated cards that merely share a div skeleton.
+ */
+function positional(el: Element, sel: string): string {
+  const nths = [...sel.matchAll(/:nth-of-type\(\d+\)/g)];
+  let best = sel;
+  let bestN = 1;
+  for (const m of nths) {
+    const i = m.index ?? 0;
+    const cand = sel.slice(0, i) + sel.slice(i + m[0].length);
+    const n = peerCount(cand);
+    if (n <= bestN || n > GENERALIZE_MAX) continue;
+    const up = sel.slice(i).split(" > ").length - 1;
+    const own = ancestorAt(el, up)?.className;
+    const rows = Array.from(document.querySelectorAll(cand), (c) =>
+      ancestorAt(c, up),
+    );
+    if (rows.every((r) => r?.className === own)) {
+      best = cand;
+      bestN = n;
+    }
+  }
+  return best;
+}
+
+function ancestorAt(el: Element, up: number): Element | null {
+  let cur: Element | null = el;
+  for (let i = 0; i < up && cur; i++) cur = cur.parentElement;
+  return cur;
 }
 
 /** Selectors for the element and each of its ancestors (for the granularity walk). */
