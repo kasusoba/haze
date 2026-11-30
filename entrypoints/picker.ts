@@ -204,6 +204,21 @@ function startPicker(onClose: () => void): void {
     return getComputedStyle(el).backgroundImage !== "none";
   }
 
+  // `pointer-events: none` hides a subtree from elementsFromPoint. AniList's
+  // weighted score row is styled that way, so the hit stopped at its parent
+  // `.data-set` and the score itself could never be picked. Walk such children
+  // under the point geometrically instead.
+  function inertAt(el: Element, x: number, y: number): Element[] {
+    const out: Element[] = [];
+    for (const c of Array.from(el.children)) {
+      if (getComputedStyle(c).pointerEvents !== "none") continue;
+      const r = c.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+      out.push(c, ...inertAt(c, x, y));
+    }
+    return out;
+  }
+
   // Hit-test through the whole z-stack, not just the topmost element. Full-size
   // hover overlays / click-catchers (common in card UIs) otherwise mask the
   // specific thing beneath them, so the picker would only ever see the overlay.
@@ -211,9 +226,10 @@ function startPicker(onClose: () => void): void {
   // the rating badge wins over the scrim, while a poster image still wins over
   // its equally-sized transparent container.
   function pickAt(x: number, y: number): Element | null {
-    const stack = (document.elementsFromPoint(x, y) as Element[]).filter(
+    const hits = (document.elementsFromPoint(x, y) as Element[]).filter(
       (el) => el !== host && !host.contains(el),
     );
+    const stack = hits[0] ? [...inertAt(hits[0], x, y), ...hits] : hits;
     let best: Element | null = null;
     let bestContent = false;
     let bestArea = Number.POSITIVE_INFINITY;
