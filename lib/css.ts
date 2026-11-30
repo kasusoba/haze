@@ -65,6 +65,10 @@ export function generateCss(
         continue;
       }
 
+      // AniList's weighted score inherits pointer-events: none from its
+      // tooltip wrapper, so it never saw :hover or a click and stayed blurred.
+      out.push(`${base}{pointer-events:auto !important}`);
+
       if (wantsBlur) {
         out.push(`${target}{filter:${blurFilter(rule)};transition:filter .2s}`);
         if (rule.reveal === "hover") {
